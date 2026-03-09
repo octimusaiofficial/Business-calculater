@@ -1,0 +1,1500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OCTIMUS.AI — Business Calculator</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #000; color: #fff; font-family: 'Georgia', serif; }
+    input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; }
+    input[type=number] { -moz-appearance: textfield; }
+    input:focus { border-color: #fff !important; box-shadow: 0 0 0 3px rgba(255,255,255,0.06); outline: none; }
+    input::placeholder { color: #2a2a2a; }
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: #000; }
+    ::-webkit-scrollbar-thumb { background: #222; border-radius: 2px; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect } = React;
+
+// ── Constants ──────────────────────────────────────────────────────────────
+const CHARGE = 250; const PROFIT = 50; const COST = 200;
+const FALLBACK_USD_PKR = 278;
+
+const PLANS_USD = [
+  { name:"Basic",    usd:20 },
+  { name:"Standard", usd:50 },
+  { name:"Premium",  usd:60 },
+];
+
+// Currency list — toUSD is fallback multiplier; live rates override at runtime
+const CURRENCY_META = [
+  { code:"PKR", sym:"₨",   name:"Pakistani Rupee"   },
+  { code:"USD", sym:"$",   name:"US Dollar"          },
+  { code:"EUR", sym:"€",   name:"Euro"               },
+  { code:"GBP", sym:"£",   name:"British Pound"      },
+  { code:"AED", sym:"د.إ", name:"UAE Dirham"         },
+  { code:"SAR", sym:"﷼",  name:"Saudi Riyal"        },
+  { code:"INR", sym:"₹",   name:"Indian Rupee"       },
+  { code:"TRY", sym:"₺",   name:"Turkish Lira"       },
+  { code:"BDT", sym:"৳",   name:"Bangladeshi Taka"   },
+  { code:"CAD", sym:"CA$", name:"Canadian Dollar"    },
+  { code:"AUD", sym:"A$",  name:"Australian Dollar"  },
+  { code:"CNY", sym:"¥",   name:"Chinese Yuan"       },
+];
+
+// Build converter factory — takes live rates object {USD:1, PKR:278, EUR:0.92...} (all vs USD)
+function makeConverter(liveRates, usdPkr) {
+  // convert PKR value → any target currency
+  function convert(pkrVal, toCurrCode) {
+    if (toCurrCode === "PKR") return pkrVal;
+    const pkrRate = liveRates?.PKR || usdPkr;   // how many PKR = 1 USD
+    const toRate  = liveRates?.[toCurrCode];     // how many target = 1 USD
+    if (!toRate) return pkrVal;
+    const inUSD = pkrVal / pkrRate;
+    return inUSD * toRate;
+  }
+  function Fmt(pkrVal, currCode) {
+    const meta = CURRENCY_META.find(c => c.code === currCode);
+    if (!meta) return pkrVal.toLocaleString();
+    const val = convert(pkrVal, currCode);
+    return meta.sym + " " + Math.round(Math.abs(val)).toLocaleString();
+  }
+  return { convert, Fmt };
+}
+
+const PCT = v => isFinite(v) && !isNaN(v) ? v.toFixed(1) + "%" : "0%";
+
+// ── Rate Context (avoids prop drilling usdPkr everywhere) ─────────────────
+const RateCtx = React.createContext(FALLBACK_USD_PKR);
+
+// ── Smart number tags ──────────────────────────────────────────────────────
+function smartNum(pkrVal, usdPkr) {
+  const rate = usdPkr || FALLBACK_USD_PKR;
+  const v = Math.abs(pkrVal);
+  let pk = null, intl = null;
+  if      (v >= 1e11) pk = (v/1e11).toFixed(3).replace(/\.?0+$/,"") + " kharab";
+  else if (v >= 1e9)  pk = (v/1e9).toFixed(2).replace(/\.?0+$/,"")  + " arab";
+  else if (v >= 1e7)  pk = (v/1e7).toFixed(2).replace(/\.?0+$/,"")  + " crore";
+  else if (v >= 1e5)  pk = (v/1e5).toFixed(2).replace(/\.?0+$/,"")  + " lakh";
+  else if (v >= 1e3)  pk = (v/1e3).toFixed(2).replace(/\.?0+$/,"")  + " thousand";
+  const usd = v / rate;
+  if      (usd >= 1e12) intl = (usd/1e12).toFixed(3).replace(/\.?0+$/,"") + " trillion";
+  else if (usd >= 1e9)  intl = (usd/1e9).toFixed(3).replace(/\.?0+$/,"")  + " billion";
+  else if (usd >= 1e6)  intl = (usd/1e6).toFixed(3).replace(/\.?0+$/,"")  + " million";
+  else if (usd >= 1e3)  intl = (usd/1e3).toFixed(2).replace(/\.?0+$/,"")  + " thousand";
+  return { pk, intl };
+}
+
+function SmartMoney({ pkrVal, onWhite, usdPkr: propRate }) {
+  const ctxRate = React.useContext(RateCtx);
+  const rate = propRate || ctxRate;
+  const { pk, intl } = smartNum(pkrVal, rate);
+  if (!pk && !intl) return null;
+  const bg = onWhite?"#f0f0f0":"#0a0a0a", bdr = onWhite?"#e0e0e0":"#222", clr = onWhite?"#888":"#555";
+  return (
+    <div style={{ display:"flex", gap:"8px", flexWrap:"wrap", marginTop:"5px" }}>
+      {pk   && <span style={{ fontSize:"11px", color:clr, background:bg, border:"1px solid "+bdr, borderRadius:"5px", padding:"2px 8px" }}>🇵🇰 {pk}</span>}
+      {intl && <span style={{ fontSize:"11px", color:clr, background:bg, border:"1px solid "+bdr, borderRadius:"5px", padding:"2px 8px" }}>🌍 {intl}</span>}
+    </div>
+  );
+}
+
+// ── Currency Picker ────────────────────────────────────────────────────────
+function CurrPicker({ value, onChange, label }) {
+  const [open, setOpen] = useState(false);
+  const sel = CURRENCY_META.find(c => c.code === value);
+  return (
+    <div style={{ position:"relative", marginBottom:"16px" }}>
+      <div style={{ fontSize:"10px", color:"#444", letterSpacing:"3px", marginBottom:"8px" }}>{label || "CURRENCY"}</div>
+      <button onClick={() => setOpen(o=>!o)} style={{
+        width:"100%", background:"#111",
+        border: open ? "1px solid #fff" : "1px solid #2a2a2a",
+        borderRadius:"10px", padding:"11px 14px",
+        color:"#fff", fontSize:"13px", fontFamily:"inherit",
+        cursor:"pointer", display:"flex", justifyContent:"space-between", alignItems:"center",
+        transition:"border 0.2s",
+      }}>
+        <span>
+          <span style={{ color:"#555", marginRight:"10px" }}>{sel.sym}</span>
+          {sel.code} — {sel.name}
+        </span>
+        <span style={{ color:"#444", fontSize:"11px" }}>{open?"▲":"▼"}</span>
+      </button>
+      {open && (
+        <div style={{
+          position:"absolute", top:"calc(100% + 4px)", left:0, right:0, zIndex:200,
+          background:"#111", border:"1px solid #2a2a2a", borderRadius:"10px",
+          maxHeight:"220px", overflowY:"auto", boxShadow:"0 8px 32px rgba(0,0,0,0.95)",
+        }}>
+          {CURRENCY_META.map(c => (
+            <div key={c.code} onClick={() => { onChange(c.code); setOpen(false); }} style={{
+              padding:"10px 14px", cursor:"pointer",
+              display:"flex", justifyContent:"space-between",
+              background: c.code===value?"#1a1a1a":"transparent",
+              borderBottom:"1px solid #1a1a1a",
+              color: c.code===value?"#fff":"#666", fontSize:"13px",
+            }}>
+              <span><span style={{ color:"#444", marginRight:"10px", minWidth:"24px", display:"inline-block" }}>{c.sym}</span>{c.name}</span>
+              <span style={{ color: c.code===value?"#fff":"#333" }}>{c.code}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── UI primitives ──────────────────────────────────────────────────────────
+function Label({ ch }) { return <div style={{ fontSize:"10px", letterSpacing:"4px", color:"#444", marginBottom:"18px" }}>{ch}</div>; }
+
+function Card({ title, children, white }) {
+  return (
+    <div style={{ background:white?"#fff":"#0d0d0d", border:"1px solid "+(white?"#fff":"#1f1f1f"), borderRadius:"16px", padding:"22px", marginBottom:"16px" }}>
+      {title && <Label ch={title} />}
+      {children}
+    </div>
+  );
+}
+
+function Row({ label, value, pkrVal, hi, big, border, onWhite }) {
+  return (
+    <div style={{ padding:big?"14px 0":"10px 0", borderBottom:border!==false?"1px solid "+(onWhite?"#eee":"#1a1a1a"):"none" }}>
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:big?"flex-start":"center" }}>
+        <span style={{ fontSize:"13px", color:onWhite?"#888":"#666" }}>{label}</span>
+        <div style={{ textAlign:"right" }}>
+          <span style={{ fontSize:big?"21px":"15px", fontWeight:big?"700":"600", color:onWhite?"#000":(hi?"#fff":"#aaa") }}>{value}</span>
+          {big && pkrVal !== undefined && <SmartMoney pkrVal={pkrVal} onWhite={onWhite} />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function NumInput({ label, value, onChange, placeholder, hint, pre }) {
+  return (
+    <div style={{ marginBottom:"16px" }}>
+      <div style={{ display:"flex", justifyContent:"space-between", marginBottom:"6px" }}>
+        <label style={{ fontSize:"12px", color:"#888", letterSpacing:"1px" }}>{label}</label>
+        {hint && <span style={{ fontSize:"11px", color:"#444" }}>{hint}</span>}
+      </div>
+      <div style={{ position:"relative" }}>
+        <span style={{ position:"absolute", left:"13px", top:"50%", transform:"translateY(-50%)", fontSize:"12px", color:"#555", pointerEvents:"none" }}>{pre||"#"}</span>
+        <input type="number" value={value} placeholder={placeholder} onChange={e=>onChange(e.target.value)} style={{
+          width:"100%", background:"#111",
+          border: value?"1px solid #fff":"1px solid #2a2a2a",
+          borderRadius:"10px", padding:"13px 14px 13px 50px",
+          color:"#fff", fontSize:"17px", fontFamily:"inherit", outline:"none", transition:"border 0.2s",
+        }} />
+      </div>
+    </div>
+  );
+}
+
+function InfoBox({ children }) {
+  return (
+    <div style={{ background:"#111", border:"1px solid #222", borderRadius:"8px", padding:"13px", marginTop:"14px" }}>
+      <p style={{ fontSize:"12px", color:"#555", margin:0, lineHeight:"1.7", fontStyle:"italic" }}>{children}</p>
+    </div>
+  );
+}
+
+function Div() { return <div style={{ height:"1px", background:"#1a1a1a", margin:"10px 0 14px" }} />; }
+function DivW() { return <div style={{ height:"1px", background:"#ddd", margin:"16px 0" }} />; }
+
+function SHead({ n, label }) {
+  return (
+    <div style={{ display:"flex", alignItems:"center", gap:"14px", margin:"36px 0 18px" }}>
+      <div style={{ width:"32px", height:"32px", borderRadius:"50%", flexShrink:0, background:"#fff", display:"flex", alignItems:"center", justifyContent:"center", fontSize:"13px", fontWeight:"700", color:"#000" }}>{n}</div>
+      <div style={{ fontSize:"13px", letterSpacing:"4px", color:"#fff" }}>{label}</div>
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+function App() {
+  // ── Live exchange rates ────────────────────────────────────────────────
+  const [liveRates,   setLiveRates]   = useState(null);   // {USD:1, PKR:278, EUR:0.92...}
+  const [rateStatus,  setRateStatus]  = useState("loading"); // loading | live | fallback
+  const [rateTime,    setRateTime]    = useState("");
+  const [rateError,   setRateError]   = useState("");
+
+  const [nextRefresh, setNextRefresh] = useState(60); // countdown minutes
+  const [lastFetched, setLastFetched] = useState("");
+  const [refreshing,  setRefreshing]  = useState(false);
+
+  useEffect(() => {
+    async function fetchRates(isManual) {
+      if (isManual) setRefreshing(true);
+      try {
+        // Primary: exchangerate-api (free, no key needed)
+        const res = await fetch("https://api.exchangerate-api.com/v4/latest/USD");
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        setLiveRates(data.rates);
+        const ts = new Date().toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" });
+        setRateTime(ts);
+        setLastFetched(ts);
+        setRateStatus("live");
+        setNextRefresh(60);
+      } catch(e1) {
+        try {
+          // Fallback API if primary fails
+          const res2 = await fetch("https://open.er-api.com/v6/latest/USD");
+          const d2   = await res2.json();
+          setLiveRates(d2.rates);
+          const ts = new Date().toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" });
+          setRateTime(ts);
+          setLastFetched(ts);
+          setRateStatus("live");
+          setNextRefresh(60);
+        } catch(e2) {
+          setRateStatus("fallback");
+          setRateError("No internet — using PKR 278 fallback");
+        }
+      }
+      if (isManual) setRefreshing(false);
+    }
+
+    // Fetch immediately on load
+    fetchRates(false);
+
+    // Auto-refresh every 60 minutes (PKR rate updates once daily — 60 min is perfect balance)
+    const refreshInterval = setInterval(() => fetchRates(false), 60 * 60 * 1000);
+
+    // Countdown timer — ticks every minute so the "next refresh in X min" updates visibly
+    const countdownInterval = setInterval(() => {
+      setNextRefresh(prev => prev > 1 ? prev - 1 : 60);
+    }, 60 * 1000);
+
+    // Cleanup both timers when component unmounts
+    return () => {
+      clearInterval(refreshInterval);
+      clearInterval(countdownInterval);
+    };
+  }, []);
+
+  // Manual refresh function — user can tap the rate ticker to force a refresh anytime
+  async function manualRefresh() {
+    setRefreshing(true);
+    try {
+      const res = await fetch("https://api.exchangerate-api.com/v4/latest/USD");
+      const data = await res.json();
+      setLiveRates(data.rates);
+      const ts = new Date().toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" });
+      setRateTime(ts); setLastFetched(ts);
+      setRateStatus("live"); setNextRefresh(60);
+    } catch {
+      try {
+        const res2 = await fetch("https://open.er-api.com/v6/latest/USD");
+        const d2   = await res2.json();
+        setLiveRates(d2.rates);
+        const ts = new Date().toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" });
+        setRateTime(ts); setLastFetched(ts);
+        setRateStatus("live"); setNextRefresh(60);
+      } catch { setRateStatus("fallback"); }
+    }
+    setRefreshing(false);
+  }
+
+
+  const usdPkr = liveRates?.PKR || FALLBACK_USD_PKR;
+  const { Fmt } = makeConverter(liveRates, usdPkr);
+  // ── Currency per section ───────────────────────────────────────────────
+  const [curr1, setCurr1] = useState("PKR"); // Courier
+  const [curr2, setCurr2] = useState("USD"); // Subscription
+  const [curr3, setCurr3] = useState("PKR"); // Combined
+
+  // ── Section 1: Courier ─────────────────────────────────────────────────
+  const [dailyOrders, setDailyOrders] = useState("");
+
+  // ── Section 2: Subscription ────────────────────────────────────────────
+  const [bSubs, setBSubs] = useState(""); const [bDisc, setBDisc] = useState("");
+  const [sSubs, setSSubs] = useState(""); const [sDisc, setSDisc] = useState("");
+  const [pSubs, setPSubs] = useState(""); const [pDisc, setPDisc] = useState("");
+
+  // ── Helpers ────────────────────────────────────────────────────────────
+  const F1 = v => Fmt(v, curr1);
+  const F2 = v => Fmt(v, curr2);
+  const F3 = v => Fmt(v, curr3);
+  const SM = (pkrVal, onWhite) => React.createElement(SmartMoney, { pkrVal, onWhite, usdPkr });
+  const curr1sym = CURRENCY_META.find(c=>c.code===curr1)?.sym || "";
+
+  // ── Courier calcs (base in PKR) ────────────────────────────────────────
+  const orders = parseFloat(dailyOrders) || 0;
+  const c_dp   = orders * PROFIT;         // daily profit PKR
+  const c_dr   = orders * CHARGE;
+  const c_dc   = orders * COST;
+  const c_mp   = c_dp * 26;
+  const c_mr   = c_dr * 26;
+  const c_ap   = c_dp * 312;
+  const sec1   = orders > 0;
+
+  // ── Subscription calcs ─────────────────────────────────────────────────
+  // All prices stored in PKR internally
+  const PLANS = PLANS_USD.map(p => ({ ...p, pkr: p.usd * usdPkr }));
+  const planSubs  = [parseFloat(bSubs)||0, parseFloat(sSubs)||0, parseFloat(pSubs)||0];
+  const planDiscs = [parseFloat(bDisc)||0, parseFloat(sDisc)||0, parseFloat(pDisc)||0];
+
+  const planCalcs = PLANS.map((pl, i) => {
+    const cost     = pl.pkr * 0.50;
+    const discAmt  = pl.pkr * (planDiscs[i] / 100);
+    const effPrice = pl.pkr - discAmt;
+    const profitPS = effPrice - cost;
+    const margin   = effPrice > 0 ? (profitPS / effPrice) * 100 : 0;
+    const nsubs    = planSubs[i];
+    return { ...pl, cost, discAmt, effPrice, profitPS, margin, nsubs,
+             mr: effPrice * nsubs, mp: profitPS * nsubs,
+             ar: effPrice * nsubs * 12, ap: profitPS * nsubs * 12 };
+  });
+
+  const s_mp  = planCalcs.reduce((a,p)=>a+p.mp, 0);
+  const s_mr  = planCalcs.reduce((a,p)=>a+p.mr, 0);
+  const s_ap  = planCalcs.reduce((a,p)=>a+p.ap, 0);
+  const totalSubs = planCalcs.reduce((a,p)=>a+p.nsubs, 0);
+  const sec2  = totalSubs > 0;
+
+  // ── Combined ───────────────────────────────────────────────────────────
+  const sec3    = sec1 && sec2;
+  const tot_mp  = c_mp + s_mp;
+  const tot_mr  = c_mr + s_mr;
+  const tot_ap  = c_ap + s_ap;
+  const ebitda  = tot_ap * 0.85;
+  const val5    = ebitda * 5;
+  const val10   = ebitda * 10;
+  const c_share = tot_mp > 0 ? (c_mp / tot_mp) * 100 : 0;
+  const s_share = tot_mp > 0 ? (s_mp / tot_mp) * 100 : 0;
+
+  // ── Section 5: Monthly Fixed Costs ─────────────────────────────────────
+  const [fcSalaries,    setFcSalaries]    = useState("");
+  const [fcRent,        setFcRent]        = useState("");
+  const [fcElectricity, setFcElectricity] = useState("");
+  const [fcOther,       setFcOther]       = useState("");
+
+  // Fixed costs are always entered in PKR
+  const fc_salaries    = parseFloat(fcSalaries)    || 0;
+  const fc_rent        = parseFloat(fcRent)        || 0;
+  const fc_electricity = parseFloat(fcElectricity) || 0;
+  const fc_other       = parseFloat(fcOther)       || 0;
+  const totalFixedCosts = fc_salaries + fc_rent + fc_electricity + fc_other;
+  const sec5 = totalFixedCosts > 0;
+
+  // Real net profit after fixed costs (monthly & annual)
+  const real_net_mp  = tot_mp - totalFixedCosts;
+  const real_net_ap  = real_net_mp * 12;
+  // Break-even: how many working days of profit needed to cover fixed costs
+  const dailyProfit  = (tot_mp > 0 ? tot_mp : c_mp) / 26;
+  const breakEvenDays = dailyProfit > 0 ? Math.ceil(totalFixedCosts / dailyProfit) : 0;
+  const [histOpen, setHistOpen] = useState(false);
+  const snapshot = {
+    orders, dailyOrders,
+    c_mp, c_mr, c_ap,
+    s_mp, s_mr, s_ap, totalSubs,
+    tot_mp, tot_mr, tot_ap,
+    val5: sec3 ? (tot_ap*0.85*5) : 0,
+    val10: sec3 ? (tot_ap*0.85*10) : 0,
+    planSubs: planCalcs.map(p=>p.nsubs),
+  };
+
+  return (
+    <RateCtx.Provider value={usdPkr}>
+    <div style={{ minHeight:"100vh", background:"#000", fontFamily:"'Georgia', serif", color:"#fff" }}>
+
+      {/* History Drawer */}
+      {histOpen && (
+        <HistoryDrawer
+          onClose={() => setHistOpen(false)}
+          snapshot={snapshot}
+          F3={F3} sec1={sec1} sec2={sec2} sec3={sec3}
+        />
+      )}
+
+      {/* Header */}
+      <div style={{ borderBottom:"1px solid #1a1a1a", padding:"22px 20px 18px", position:"sticky", top:0, background:"#000", zIndex:100 }}>
+        <div style={{ maxWidth:"580px", margin:"0 auto", display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+          <div>
+            <div style={{ fontSize:"9px", letterSpacing:"6px", color:"#333", marginBottom:"6px" }}>OCTIMUS.AI — REVENUE CALCULATOR</div>
+            <h1 style={{ fontWeight:"300", fontSize:"clamp(18px,4vw,28px)", letterSpacing:"2px" }}>Business Calculator</h1>
+          </div>
+          <button onClick={() => setHistOpen(true)} style={{
+            background:"#111", border:"1px solid #2a2a2a",
+            borderRadius:"12px", padding:"10px 14px", cursor:"pointer",
+            display:"flex", flexDirection:"column", alignItems:"center", gap:"3px",
+            fontFamily:"inherit", color:"#fff", transition:"border 0.2s",
+          }}>
+            <span style={{ fontSize:"18px", lineHeight:1 }}>📊</span>
+            <span style={{ fontSize:"9px", color:"#555", letterSpacing:"2px" }}>HISTORY</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Live rate ticker — auto-refreshes every 60 min, tap to force refresh */}
+      <div onClick={rateStatus !== "loading" ? manualRefresh : undefined} style={{
+        borderBottom:"1px solid #111",
+        padding:"8px 16px",
+        background: rateStatus==="live" ? "#010a01" : rateStatus==="loading" ? "#050505" : "#0a0a00",
+        display:"flex", justifyContent:"space-between", alignItems:"center",
+        cursor: rateStatus !== "loading" ? "pointer" : "default",
+        userSelect:"none",
+      }}>
+        {/* Left: status dot + label */}
+        <div style={{ display:"flex", alignItems:"center", gap:"8px" }}>
+          <span style={{
+            width:"7px", height:"7px", borderRadius:"50%", flexShrink:0, display:"inline-block",
+            background: refreshing ? "#aaaa00" : rateStatus==="live" ? "#3aaa3a" : rateStatus==="loading" ? "#555" : "#aa6600",
+            boxShadow: rateStatus==="live" && !refreshing ? "0 0 7px #3aaa3a" : "none",
+            animation: refreshing ? "none" : "none",
+          }} />
+          <div>
+            <div style={{ fontSize:"11px", color: rateStatus==="live" ? "#4aaa4a" : "#666", letterSpacing:"1px" }}>
+              {refreshing        && "⟳ Refreshing..."}
+              {!refreshing && rateStatus==="loading"  && "Fetching live rates..."}
+              {!refreshing && rateStatus==="live"     && "LIVE  ·  1 USD = ₨" + Math.round(usdPkr).toLocaleString()}
+              {!refreshing && rateStatus==="fallback" && "⚠ OFFLINE  ·  1 USD = ₨" + FALLBACK_USD_PKR}
+            </div>
+            {rateStatus==="live" && !refreshing && (
+              <div style={{ fontSize:"10px", color:"#2a2a2a", marginTop:"1px" }}>
+                Updated {lastFetched}  ·  Next refresh in {nextRefresh} min  ·  Tap to refresh now
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right: key rates */}
+        <div style={{ display:"flex", gap:"10px", flexWrap:"wrap", justifyContent:"flex-end", alignItems:"center" }}>
+          {rateStatus==="live" && liveRates && ["EUR","GBP","AED","SAR"].map(code => {
+            const pkrPerUnit = liveRates.PKR / (liveRates[code] || 1);
+            return (
+              <span key={code} style={{ fontSize:"10px", color:"#444" }}>
+                {code} <strong style={{ color:"#666" }}>₨{Math.round(pkrPerUnit)}</strong>
+              </span>
+            );
+          })}
+        </div>
+      </div>
+
+      <div style={{ maxWidth:"580px", margin:"0 auto", padding:"8px 16px 80px" }}>
+
+        {/* ══ SECTION 1: COURIER ══════════════════════════════════════════ */}
+        <SHead n="1" label="COURIER CALCULATION" />
+
+        <Card title="COURIER CURRENCY">
+          <CurrPicker value={curr1} onChange={setCurr1} label="SELECT CURRENCY FOR COURIER" />
+          <div style={{ fontSize:"11px", color:"#333", letterSpacing:"1px" }}>
+            Courier base is PKR 250 / PKR 200 / PKR 50 — converted to <strong style={{ color:"#666" }}>{curr1}</strong> in all results
+          </div>
+        </Card>
+
+        {/* Fixed rate display */}
+        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:"10px", marginBottom:"16px" }}>
+          {[
+            { label:"CHARGE / ORDER", pkr: CHARGE },
+            { label:"COURIER COST",   pkr: COST   },
+            { label:"YOUR PROFIT",    pkr: PROFIT  },
+          ].map((b,i) => (
+            <div key={i} style={{ background:i===2?"#fff":"#0d0d0d", border:"1px solid "+(i===2?"#fff":"#1f1f1f"), borderRadius:"12px", padding:"14px", textAlign:"center" }}>
+              <div style={{ fontSize:"9px", color:i===2?"#999":"#444", letterSpacing:"2px", marginBottom:"8px" }}>{b.label}</div>
+              <div style={{ fontSize:"16px", fontWeight:"700", color:i===2?"#000":"#aaa" }}>{Fmt(b.pkr, curr1)}</div>
+              {curr1 !== "PKR" && <div style={{ fontSize:"11px", color:i===2?"#aaa":"#555", marginTop:"3px" }}>PKR {b.pkr}</div>}
+            </div>
+          ))}
+        </div>
+
+        <Card title="ENTER DAILY ORDERS">
+          <NumInput label="Orders Processed Per Day" value={dailyOrders} onChange={setDailyOrders} placeholder="e.g. 200" hint="Working day count" />
+        </Card>
+
+        {sec1 && (<>
+          <Card title="DAILY BREAKDOWN">
+            <Row label={"Revenue collected (" + Fmt(CHARGE,curr1) + " × " + orders + ")"} value={F1(c_dr)} />
+            <Row label={"Paid to courier (" + Fmt(COST,curr1) + " × " + orders + ")"}     value={"− " + F1(c_dc)} />
+            <Div />
+            <Row label="Daily net profit" value={F1(c_dp)} pkrVal={c_dp} hi big border={false} />
+          </Card>
+
+          <Card title="PROFIT OVER TIME">
+            {[
+              { p:"DAILY",             v: c_dp     },
+              { p:"WEEKLY (7 days)",   v: c_dp*7   },
+              { p:"MONTHLY (26 days)", v: c_mp     },
+              { p:"ANNUAL",            v: c_ap     },
+            ].map(({ p, v }) => (
+              <Row key={p} label={p} value={F1(v)} pkrVal={v} hi big={p==="ANNUAL"} border={p!=="ANNUAL"} />
+            ))}
+            <InfoBox>⚡ Every 100 extra orders/day = {F1(100*PROFIT*26)} extra profit per month, automatically.</InfoBox>
+          </Card>
+
+          <Card title="SCALE MILESTONES">
+            {[50,100,200,500,1000,5000].map((n,i,arr) => (
+              <div key={n} style={{ display:"flex", justifyContent:"space-between", padding:"10px 0", borderBottom:i<arr.length-1?"1px solid #1a1a1a":"none" }}>
+                <span style={{ fontSize:"13px", color:n===orders?"#fff":"#555", fontWeight:n===orders?"700":"400" }}>
+                  {n.toLocaleString()} orders/day {n===orders?"← you":""}
+                </span>
+                <span style={{ fontSize:"13px", color:"#aaa" }}>{F1(n*PROFIT*26)}/mo</span>
+              </div>
+            ))}
+          </Card>
+        </>)}
+
+        {/* ══ SECTION 2: SUBSCRIPTION ═════════════════════════════════════ */}
+        <SHead n="2" label="SUBSCRIPTION CALCULATION" />
+
+        <Card title="SUBSCRIPTION CURRENCY">
+          <CurrPicker value={curr2} onChange={setCurr2} label="SELECT CURRENCY FOR SUBSCRIPTION" />
+          <div style={{ fontSize:"11px", color:"#333", letterSpacing:"1px" }}>
+            Plan prices in USD — shown in <strong style={{ color:"#666" }}>{curr2}</strong>. Base PKR: {Math.round(usdPkr)}/USD used for all margin calcs.
+          </div>
+        </Card>
+
+        {/* Plan cards */}
+        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:"10px", marginBottom:"16px" }}>
+          {PLANS.map((pl,i) => (
+            <div key={pl.name} style={{ background:i===2?"#fff":"#0d0d0d", border:"1px solid "+(i===2?"#fff":"#1f1f1f"), borderRadius:"12px", padding:"14px", textAlign:"center" }}>
+              <div style={{ fontSize:"9px", color:i===2?"#999":"#444", letterSpacing:"2px", marginBottom:"8px" }}>{pl.name.toUpperCase()}</div>
+              <div style={{ fontSize:"20px", fontWeight:"700", color:i===2?"#000":"#fff" }}>${pl.usd}</div>
+              <div style={{ fontSize:"11px", color:i===2?"#888":"#555", marginTop:"4px" }}>{Fmt(pl.pkr, curr2)}/mo</div>
+              {curr2 !== "PKR" && curr2 !== "USD" && <div style={{ fontSize:"10px", color:i===2?"#aaa":"#444", marginTop:"2px" }}>PKR {pl.pkr.toLocaleString()}</div>}
+            </div>
+          ))}
+        </div>
+
+        <Card>
+          <Label ch="ENTER SUBSCRIBERS & DISCOUNTS PER PLAN" />
+          {[
+            { label:"Basic",    subsVal:bSubs, onSubs:setBSubs, discVal:bDisc, onDisc:setBDisc },
+            { label:"Standard", subsVal:sSubs, onSubs:setSSubs, discVal:sDisc, onDisc:setSDisc },
+            { label:"Premium",  subsVal:pSubs, onSubs:setPSubs, discVal:pDisc, onDisc:setPDisc },
+          ].map((pl,i) => (
+            <div key={pl.label} style={{ paddingBottom:"16px", marginBottom:"16px", borderBottom:i<2?"1px solid #1a1a1a":"none" }}>
+              <div style={{ fontSize:"11px", color:"#666", letterSpacing:"3px", marginBottom:"10px" }}>
+                {pl.label.toUpperCase()} — ${PLANS[i].usd}/mo ({Fmt(PLANS[i].pkr, curr2)})
+              </div>
+              <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"10px" }}>
+                <NumInput label="Subscribers" value={pl.subsVal} onChange={pl.onSubs} placeholder="e.g. 50" hint="" />
+                <NumInput label="Discount %" value={pl.discVal} onChange={pl.onDisc} placeholder="e.g. 0" hint="" pre="%" />
+              </div>
+            </div>
+          ))}
+        </Card>
+
+        {sec2 && (<>
+          {planCalcs.map((pl,i) => pl.nsubs > 0 && (
+            <Card key={pl.name} title={pl.name.toUpperCase() + " — $" + pl.usd + "/mo (" + Fmt(pl.pkr,curr2) + ")"}>
+              <Row label="Full price"                     value={F2(pl.pkr)}                    />
+              {planDiscs[i] > 0 && <Row label={"Discount (" + PCT(planDiscs[i]) + ")"}  value={"− " + F2(pl.discAmt) + " / sub"} />}
+              <Row label="Effective price"                value={F2(pl.effPrice)} hi            />
+              <Row label="Your cost (50% base)"           value={"− " + F2(pl.cost)}            />
+              <Div />
+              <Row label="Net profit / subscriber" value={F2(pl.profitPS)} pkrVal={pl.profitPS} hi big />
+              <Row label="Net margin"              value={PCT(pl.margin)}  hi border={false}   />
+              <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"10px", marginTop:"14px" }}>
+                {[
+                  { label:"Subscribers",    value:pl.nsubs.toLocaleString() },
+                  { label:"Monthly profit", value:F2(pl.mp) },
+                ].map((b,j) => (
+                  <div key={j} style={{ background:j===1?"#000":"#111", border:"1px solid #222", borderRadius:"10px", padding:"12px" }}>
+                    <div style={{ fontSize:"10px", color:"#444", letterSpacing:"1px", marginBottom:"4px" }}>{b.label}</div>
+                    <div style={{ fontSize:"15px", fontWeight:"700", color:"#fff" }}>{b.value}</div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          ))}
+
+          {/* Discount impact */}
+          <Card title="DISCOUNT IMPACT TABLE">
+            <div style={{ fontSize:"9px", color:"#333", letterSpacing:"3px", marginBottom:"14px" }}>WHAT DISCOUNT DOES TO EACH PLAN</div>
+            {planCalcs.filter(pl=>pl.nsubs>0).map(pl => (
+              <div key={pl.name} style={{ marginBottom:"20px" }}>
+                <div style={{ fontSize:"11px", color:"#666", letterSpacing:"2px", marginBottom:"10px" }}>{pl.name.toUpperCase()} (${pl.usd})</div>
+                {[0,10,20,30,40].map((d,di,arr) => {
+                  const eff = pl.pkr*(1-d/100), np = eff-pl.cost, mg = eff>0?(np/eff)*100:0, mo = np*pl.nsubs;
+                  const me  = Math.round((1-pl.effPrice/pl.pkr)*100) === d;
+                  return (
+                    <div key={d} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"8px 0", borderBottom:di<arr.length-1?"1px solid #1a1a1a":"none" }}>
+                      <span style={{ fontSize:"12px", color:me?"#fff":"#555", fontWeight:me?"700":"400" }}>
+                        {d===0?"No discount":d+"% off"}{me&&d>0?" ← you":""}
+                      </span>
+                      <div style={{ textAlign:"right" }}>
+                        <div style={{ fontSize:"12px", color:np>0?"#aaa":"#333" }}>{F2(mo)}/mo</div>
+                        <div style={{ fontSize:"11px", color:mg>=30?"#fff":mg>0?"#555":"#333" }}>{PCT(mg)}</div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </Card>
+
+          <Card title="COMBINED SUBSCRIPTION TOTALS">
+            {planCalcs.map(pl => pl.nsubs>0 && (
+              <Row key={pl.name} label={pl.name + " (" + pl.nsubs + " subs)"} value={F2(pl.mp) + "/mo"} />
+            ))}
+            <Div />
+            <Row label={"Total — " + totalSubs + " subscribers"} value={F2(s_mr) + " revenue"} hi />
+            <Row label="Monthly profit (all plans)" value={F2(s_mp)} pkrVal={s_mp} hi big />
+            <Row label="Annual profit"              value={F2(s_ap)} pkrVal={s_ap} hi big border={false} />
+          </Card>
+        </>)}
+
+        {/* ══ SECTION 3: COMBINED ══════════════════════════════════════════ */}
+        <SHead n="3" label="COMBINED CALCULATION" />
+
+        {!sec3 ? (
+          <Card>
+            <div style={{ textAlign:"center", padding:"28px 0", color:"#333", fontSize:"13px", letterSpacing:"2px" }}>
+              FILL SECTIONS 1 & 2 TO UNLOCK ↑
+            </div>
+          </Card>
+        ) : (<>
+
+          <Card title="COMBINED CURRENCY">
+            <CurrPicker value={curr3} onChange={setCurr3} label="SELECT CURRENCY FOR COMBINED VIEW" />
+            <div style={{ fontSize:"11px", color:"#333", letterSpacing:"1px" }}>
+              All courier + subscription figures combined and shown in <strong style={{ color:"#666" }}>{curr3}</strong>
+            </div>
+          </Card>
+
+          <Card title="COMBINED MONTHLY P&L">
+            <Row label={"Courier profit (" + curr1 + " section)"}       value={F3(c_mp)} />
+            <Row label={"Subscription profit (" + curr2 + " section)"}  value={F3(s_mp)} />
+            <Div />
+            <Row label="Total monthly profit"  value={F3(tot_mp)} pkrVal={tot_mp} hi big />
+            <Row label="Total monthly revenue" value={F3(tot_mr)} hi border={false} />
+          </Card>
+
+          <Card title="COMBINED ANNUAL">
+            <Row label="Courier annual profit"       value={F3(c_ap)} />
+            <Row label="Subscription annual profit"  value={F3(s_ap)} />
+            <Div />
+            <Row label="Total annual profit" value={F3(tot_ap)} pkrVal={tot_ap} hi big border={false} />
+          </Card>
+
+          <Card title="PROFIT MIX">
+            {[
+              { label:"Courier",      pct:Math.round(c_share), value:F3(c_mp) },
+              { label:"Subscription", pct:Math.round(s_share), value:F3(s_mp) },
+            ].map(r => (
+              <div key={r.label} style={{ marginBottom:"18px" }}>
+                <div style={{ display:"flex", justifyContent:"space-between", marginBottom:"7px" }}>
+                  <span style={{ fontSize:"13px", color:"#888" }}>{r.label}</span>
+                  <span style={{ fontSize:"13px", color:"#fff", fontWeight:"600" }}>{r.value}/mo · {r.pct}%</span>
+                </div>
+                <div style={{ background:"#1a1a1a", borderRadius:"4px", height:"7px" }}>
+                  <div style={{ width:r.pct+"%", height:"100%", background:"#fff", borderRadius:"4px", transition:"width 0.4s" }} />
+                </div>
+              </div>
+            ))}
+          </Card>
+
+          {/* Valuation */}
+          <div style={{ display:"flex", alignItems:"center", gap:"16px", margin:"32px 0 24px" }}>
+            <div style={{ flex:1, height:"1px", background:"#fff" }} />
+            <div style={{ fontSize:"9px", letterSpacing:"5px", color:"#fff", whiteSpace:"nowrap" }}>BUSINESS VALUATION</div>
+            <div style={{ flex:1, height:"1px", background:"#fff" }} />
+          </div>
+
+          <Card title="EBITDA (HALAL — NO INTEREST)">
+            <Row label="Combined annual profit"  value={F3(tot_ap)} hi />
+            <Row label="EBITDA (85% of profit)"  value={F3(ebitda)} pkrVal={ebitda} hi big border={false} />
+          </Card>
+
+          <div style={{ background:"#fff", borderRadius:"16px", padding:"28px", marginBottom:"16px" }}>
+            <div style={{ fontSize:"10px", letterSpacing:"4px", color:"#999", marginBottom:"24px" }}>YOUR BUSINESS IS WORTH</div>
+
+            <div style={{ marginBottom:"4px" }}>
+              <div style={{ fontSize:"11px", color:"#888", letterSpacing:"2px", marginBottom:"6px" }}>CONSERVATIVE (5× EBITDA)</div>
+              <div style={{ fontSize:"clamp(24px,6vw,38px)", fontWeight:"700", color:"#000", lineHeight:1 }}>{F3(val5)}</div>
+              <SmartMoney pkrVal={val5} onWhite={true} />
+            </div>
+            <DivW />
+            <div style={{ marginBottom:"4px" }}>
+              <div style={{ fontSize:"11px", color:"#888", letterSpacing:"2px", marginBottom:"6px" }}>STRONG (10× EBITDA)</div>
+              <div style={{ fontSize:"clamp(24px,6vw,38px)", fontWeight:"700", color:"#000", lineHeight:1 }}>{F3(val10)}</div>
+              <SmartMoney pkrVal={val10} onWhite={true} />
+            </div>
+            <DivW />
+
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"10px", marginBottom:"18px" }}>
+              {[
+                { label:"Courier contributes (5×)",      v: c_ap*0.85*5 },
+                { label:"Subscription contributes (5×)", v: s_ap*0.85*5 },
+              ].map((b,i) => (
+                <div key={i} style={{ background:"#f5f5f5", borderRadius:"10px", padding:"12px" }}>
+                  <div style={{ fontSize:"10px", color:"#888", letterSpacing:"1px", marginBottom:"4px" }}>{b.label}</div>
+                  <div style={{ fontSize:"14px", fontWeight:"700", color:"#000" }}>{F3(b.v)}</div>
+                </div>
+              ))}
+            </div>
+
+            <p style={{ fontSize:"12px", color:"#555", margin:0, lineHeight:"1.8", fontStyle:"italic" }}>
+              ⚡ Two profit engines — most businesses have one.
+              Every 100 extra daily orders adds {F3(100*PROFIT*312*0.85*5)} to your valuation.
+              Halal — no interest.
+            </p>
+          </div>
+        </>)}
+
+        {/* ══ SECTION 5: MONTHLY FIXED COSTS ═══════════════════════════════ */}
+        <SHead n="5" label="MONTHLY FIXED COSTS" />
+
+        <Card>
+          <Label ch="ENTER YOUR FIXED COSTS (MONTHLY)" />
+          {[
+            { label:"Salaries / Wages",      val:fcSalaries,    set:setFcSalaries,    ph:"e.g. 80000"  },
+            { label:"Rent / Office",          val:fcRent,        set:setFcRent,        ph:"e.g. 30000"  },
+            { label:"Electricity / Utilities",val:fcElectricity, set:setFcElectricity, ph:"e.g. 15000"  },
+            { label:"Other Expenses",         val:fcOther,       set:setFcOther,       ph:"e.g. 10000"  },
+          ].map((f, i) => (
+            <NumInput key={i} label={f.label} value={f.val} onChange={f.set}
+              placeholder={f.ph} hint="" pre="PKR" />
+          ))}
+        </Card>
+
+        {sec5 && (<>
+          {/* Cost breakdown */}
+          <Card title="COST BREAKDOWN">
+            {[
+              { label:"Salaries / Wages",       val: fc_salaries    },
+              { label:"Rent / Office",           val: fc_rent        },
+              { label:"Electricity / Utilities", val: fc_electricity },
+              { label:"Other Expenses",          val: fc_other       },
+            ].filter(c => c.val > 0).map((c, i, arr) => (
+              <Row key={i} label={c.label} value={F3(c.val)} border={i < arr.length - 1} />
+            ))}
+            <Div />
+            <Row label="Total Monthly Fixed Costs" value={F3(totalFixedCosts)} pkrVal={totalFixedCosts} hi big border={false} />
+          </Card>
+
+          {/* Real net profit after costs */}
+          <Card title="REAL NET PROFIT (AFTER ALL COSTS)">
+            <Row label={sec3 ? "Combined monthly profit" : sec1 ? "Courier monthly profit" : "Subscription monthly profit"}
+                 value={F3(sec3 ? tot_mp : sec1 ? c_mp : s_mp)} hi />
+            <Row label="Total fixed costs" value={"− " + F3(totalFixedCosts)} />
+            <Div />
+            <Row label="Real net profit / month"
+                 value={F3(real_net_mp)} pkrVal={real_net_mp} hi big />
+            <Row label="Real net profit / year"
+                 value={F3(real_net_ap)} pkrVal={real_net_ap} hi big border={false} />
+            {real_net_mp < 0 && (
+              <div style={{ marginTop:"12px", background:"#1a0a0a", border:"1px solid #3a1a1a", borderRadius:"8px", padding:"12px" }}>
+                <p style={{ fontSize:"12px", color:"#aa5555", margin:0, lineHeight:"1.7" }}>
+                  ⚠️ Your fixed costs exceed your profit by {F3(Math.abs(real_net_mp))}/mo. You need {Math.ceil(Math.abs(real_net_mp) / (dailyProfit || 1))} more working days of profit to break even.
+                </p>
+              </div>
+            )}
+          </Card>
+
+          {/* Cost vs profit visual */}
+          <Card title="COST VS REVENUE RATIO">
+            {(() => {
+              const revenue = sec3 ? tot_mr : sec1 ? c_mr : s_mr || 0;
+              const costPct  = revenue > 0 ? Math.min((totalFixedCosts / revenue) * 100, 100) : 0;
+              const profitPct = 100 - costPct;
+              return (
+                <>
+                  <div style={{ marginBottom:"14px" }}>
+                    <div style={{ display:"flex", justifyContent:"space-between", marginBottom:"8px" }}>
+                      <span style={{ fontSize:"12px", color:"#888" }}>Fixed costs as % of revenue</span>
+                      <span style={{ fontSize:"13px", color: costPct > 70 ? "#aa5555" : costPct > 40 ? "#aaaa55" : "#55aa55", fontWeight:"600" }}>{costPct.toFixed(1)}%</span>
+                    </div>
+                    <div style={{ background:"#1a1a1a", borderRadius:"6px", height:"10px", overflow:"hidden" }}>
+                      <div style={{ width: costPct + "%", height:"100%", background: costPct > 70 ? "#5a2020" : costPct > 40 ? "#5a5a20" : "#205a20", borderRadius:"6px", transition:"width 0.4s" }} />
+                    </div>
+                    <div style={{ fontSize:"11px", color:"#444", marginTop:"5px" }}>
+                      {costPct > 70 ? "⚠️ Critical — costs too high vs revenue" : costPct > 40 ? "⚡ Moderate — room to improve" : "✓ Healthy cost ratio"}
+                    </div>
+                  </div>
+                  <Row label="Monthly revenue"     value={F3(revenue)}            />
+                  <Row label="Monthly fixed costs" value={"− " + F3(totalFixedCosts)} />
+                  <Row label="Net margin %"         value={PCT(revenue > 0 ? (real_net_mp / revenue) * 100 : 0)} hi border={false} />
+                </>
+              );
+            })()}
+          </Card>
+
+          {/* Break-even */}
+          {dailyProfit > 0 && (
+            <Card title="BREAK-EVEN ANALYSIS">
+              <Row label="Daily profit" value={F3(dailyProfit)} />
+              <Row label="Fixed costs to cover" value={F3(totalFixedCosts)} />
+              <Div />
+              <Row label="Break-even day of month" value={breakEvenDays + (breakEvenDays > 26 ? " days (exceeds month ⚠️)" : " days")} hi big border={false} />
+              <InfoBox>
+                ⚡ You cover all fixed costs by day {Math.min(breakEvenDays, 26)} of the working month.
+                {breakEvenDays <= 26
+                  ? ` Every day after day ${breakEvenDays} is pure profit — ${26 - breakEvenDays} profitable days remaining each month.`
+                  : " You need to increase revenue or cut costs to break even within the month."}
+              </InfoBox>
+            </Card>
+          )}
+
+          {/* Annual fixed costs */}
+          <Card title="ANNUAL FIXED COST PICTURE">
+            <Row label="Monthly fixed costs" value={F3(totalFixedCosts)} />
+            <Row label="Annual fixed costs"  value={F3(totalFixedCosts * 12)} pkrVal={totalFixedCosts * 12} hi big border={false} />
+          </Card>
+        </>)}
+
+        {/* ══ SECTION 4 (NOW 6): EQUITY ════════════════════════════════════ */}
+        <SHead n="6" label="EQUITY CALCULATION" />
+
+        {!sec3 ? (
+          <Card>
+            <div style={{ textAlign:"center", padding:"28px 0", color:"#333", fontSize:"13px", letterSpacing:"2px" }}>
+              COMPLETE SECTIONS 1, 2 & 3 FIRST ↑
+            </div>
+          </Card>
+        ) : (
+          <EquitySection val5={val5} val10={val10} F3={F3} curr3={curr3} />
+        )}
+
+      </div>
+    </div>
+    </RateCtx.Provider>
+  );
+}
+function EquitySection({ val5, val10, F3, curr3 }) {
+  const [soldEquity,   setSoldEquity]   = useState("");
+  const [investorName, setInvestorName] = useState("");
+  const [ownerName,    setOwnerName]    = useState("");
+  const [useVal,       setUseVal]       = useState("5x"); // which valuation to use
+
+  const soldPct   = parseFloat(soldEquity) || 0;
+  const ownerPct  = 100 - soldPct;
+  const bizVal    = useVal === "5x" ? val5 : val10;
+
+  // Money investor paid = their equity % × business valuation
+  const investorMoney = bizVal * (soldPct / 100);
+  const ownerMoney    = bizVal * (ownerPct / 100);
+
+  const hasSale = soldPct > 0 && soldPct < 100;
+
+  // Pie chart via SVG
+  function PieChart({ pct, label, sub }) {
+    const r = 54, cx = 60, cy = 60;
+    const angle = (pct / 100) * 2 * Math.PI;
+    const x1 = cx + r * Math.sin(0), y1 = cy - r * Math.cos(0);
+    const x2 = cx + r * Math.sin(angle), y2 = cy - r * Math.cos(angle);
+    const large = pct > 50 ? 1 : 0;
+    const slicePath = pct >= 100
+      ? `M ${cx} ${cy} m -${r} 0 a ${r} ${r} 0 1 1 ${r*2} 0 a ${r} ${r} 0 1 1 -${r*2} 0`
+      : `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} Z`;
+    return (
+      <svg width="120" height="120" viewBox="0 0 120 120">
+        <circle cx={cx} cy={cy} r={r} fill="#1a1a1a" />
+        {pct > 0 && pct < 100 && (
+          <path d={slicePath} fill="#fff" />
+        )}
+        {pct >= 100 && (
+          <circle cx={cx} cy={cy} r={r} fill="#fff" />
+        )}
+        <circle cx={cx} cy={cy} r={r * 0.55} fill="#000" />
+        <text x={cx} y={cy - 6}  textAnchor="middle" fill="#fff" fontSize="13" fontWeight="700">{pct.toFixed(1)}%</text>
+        <text x={cx} y={cy + 9}  textAnchor="middle" fill="#555" fontSize="9">{label}</text>
+        {sub && <text x={cx} y={cy + 21} textAnchor="middle" fill="#444" fontSize="8">{sub}</text>}
+      </svg>
+    );
+  }
+
+  return (
+    <>
+      {/* Question */}
+      <div style={{ background:"#0d0d0d", border:"1px solid #1f1f1f", borderRadius:"16px", padding:"22px", marginBottom:"16px" }}>
+        <Label ch="DID YOU SELL BUSINESS EQUITY?" />
+        <p style={{ fontSize:"13px", color:"#666", marginBottom:"20px", lineHeight:"1.7" }}>
+          If you gave away a % of your business to an investor, enter it below.
+          I'll calculate how much that equity is worth based on your valuation — and show exactly who owns what.
+        </p>
+
+        {/* Valuation toggle */}
+        <div style={{ marginBottom:"18px" }}>
+          <div style={{ fontSize:"10px", color:"#444", letterSpacing:"3px", marginBottom:"10px" }}>USE WHICH VALUATION?</div>
+          <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"8px" }}>
+            {["5x","10x"].map(v => (
+              <button key={v} onClick={() => setUseVal(v)} style={{
+                padding:"11px", borderRadius:"10px", cursor:"pointer", fontFamily:"inherit",
+                fontSize:"13px", fontWeight:"600",
+                background: useVal===v ? "#fff" : "#111",
+                border: "1px solid " + (useVal===v ? "#fff" : "#2a2a2a"),
+                color: useVal===v ? "#000" : "#555",
+                transition:"all 0.15s",
+              }}>
+                {v} — {F3(v==="5x"?val5:val10)}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Names */}
+        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"10px", marginBottom:"4px" }}>
+          {[
+            { label:"Your Name / Founder", val:ownerName, set:setOwnerName, ph:"e.g. Farzan" },
+            { label:"Investor Name",       val:investorName, set:setInvestorName, ph:"e.g. Investor A" },
+          ].map((f,i) => (
+            <div key={i}>
+              <label style={{ fontSize:"11px", color:"#888", letterSpacing:"1px", display:"block", marginBottom:"6px" }}>{f.label}</label>
+              <input type="text" value={f.val} placeholder={f.ph} onChange={e=>f.set(e.target.value)} style={{
+                width:"100%", background:"#111",
+                border: f.val ? "1px solid #fff" : "1px solid #2a2a2a",
+                borderRadius:"10px", padding:"11px 12px",
+                color:"#fff", fontSize:"14px", fontFamily:"inherit", outline:"none",
+              }} />
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <Card>
+        <Label ch="EQUITY SOLD %" />
+        <div style={{ position:"relative", marginBottom:"8px" }}>
+          <span style={{ position:"absolute", left:"13px", top:"50%", transform:"translateY(-50%)", fontSize:"12px", color:"#555", pointerEvents:"none" }}>%</span>
+          <input type="number" value={soldEquity} placeholder="e.g. 20" min="0" max="99"
+            onChange={e => setSoldEquity(Math.min(99, Math.max(0, parseFloat(e.target.value)||0)).toString())}
+            style={{
+              width:"100%", background:"#111",
+              border: soldEquity ? "1px solid #fff" : "1px solid #2a2a2a",
+              borderRadius:"10px", padding:"13px 14px 13px 50px",
+              color:"#fff", fontSize:"22px", fontFamily:"inherit", outline:"none",
+            }} />
+        </div>
+        {soldPct > 0 && (
+          <div style={{ display:"flex", gap:"8px" }}>
+            <span style={{ fontSize:"12px", color:"#555", background:"#111", border:"1px solid #1a1a1a", borderRadius:"5px", padding:"3px 10px" }}>
+              {(ownerName||"You")} keeps {ownerPct.toFixed(1)}%
+            </span>
+            <span style={{ fontSize:"12px", color:"#555", background:"#111", border:"1px solid #1a1a1a", borderRadius:"5px", padding:"3px 10px" }}>
+              {(investorName||"Investor")} gets {soldPct.toFixed(1)}%
+            </span>
+          </div>
+        )}
+      </Card>
+
+      {hasSale && (<>
+
+        {/* Pie charts */}
+        <Card title="OWNERSHIP SPLIT">
+          <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"10px" }}>
+            <div style={{ textAlign:"center" }}>
+              <PieChart pct={ownerPct} label={ownerName||"You"} sub="Founder" />
+              <div style={{ fontSize:"12px", color:"#888", marginTop:"6px" }}>{ownerName||"You (Founder)"}</div>
+            </div>
+            <div style={{ textAlign:"center" }}>
+              <PieChart pct={soldPct} label={investorName||"Investor"} sub="Equity" />
+              <div style={{ fontSize:"12px", color:"#888", marginTop:"6px" }}>{investorName||"Investor"}</div>
+            </div>
+          </div>
+        </Card>
+
+        {/* Equity value breakdown */}
+        <Card title={"EQUITY VALUE AT " + useVal.toUpperCase() + " VALUATION"}>
+          <Row label="Business valuation used"   value={F3(bizVal)}         hi />
+          <Row label={(investorName||"Investor") + "'s equity (" + soldPct.toFixed(1) + "%)"}
+               value={F3(investorMoney)} pkrVal={investorMoney} hi big />
+          <Row label={(ownerName||"You") + " retain (" + ownerPct.toFixed(1) + "%)"}
+               value={F3(ownerMoney)} pkrVal={ownerMoney} hi big border={false} />
+        </Card>
+
+        {/* White reveal card */}
+        <div style={{ background:"#fff", borderRadius:"16px", padding:"28px", marginBottom:"16px" }}>
+          <div style={{ fontSize:"10px", letterSpacing:"4px", color:"#999", marginBottom:"22px" }}>EQUITY SUMMARY</div>
+
+          <div style={{ marginBottom:"18px" }}>
+            <div style={{ fontSize:"11px", color:"#888", letterSpacing:"2px", marginBottom:"5px" }}>
+              {(investorName||"INVESTOR").toUpperCase()} PAID / OWNS
+            </div>
+            <div style={{ fontSize:"clamp(22px,5vw,34px)", fontWeight:"700", color:"#000", lineHeight:1 }}>{F3(investorMoney)}</div>
+            <SmartMoney pkrVal={investorMoney} onWhite={true} />
+            <div style={{ fontSize:"12px", color:"#999", marginTop:"6px" }}>for {soldPct.toFixed(1)}% of your business</div>
+          </div>
+
+          <DivW />
+
+          <div style={{ marginBottom:"18px" }}>
+            <div style={{ fontSize:"11px", color:"#888", letterSpacing:"2px", marginBottom:"5px" }}>
+              {(ownerName||"YOU").toUpperCase()} RETAIN
+            </div>
+            <div style={{ fontSize:"clamp(22px,5vw,34px)", fontWeight:"700", color:"#000", lineHeight:1 }}>{F3(ownerMoney)}</div>
+            <SmartMoney pkrVal={ownerMoney} onWhite={true} />
+            <div style={{ fontSize:"12px", color:"#999", marginTop:"6px" }}>as {ownerPct.toFixed(1)}% owner</div>
+          </div>
+
+          <DivW />
+
+          {/* Ownership bar */}
+          <div style={{ marginBottom:"18px" }}>
+            <div style={{ fontSize:"10px", color:"#aaa", letterSpacing:"2px", marginBottom:"10px" }}>OWNERSHIP BAR</div>
+            <div style={{ height:"14px", borderRadius:"7px", background:"#e0e0e0", overflow:"hidden", display:"flex" }}>
+              <div style={{ width:ownerPct+"%", background:"#000", borderRadius:"7px 0 0 7px", transition:"width 0.4s" }} />
+            </div>
+            <div style={{ display:"flex", justifyContent:"space-between", marginTop:"6px" }}>
+              <span style={{ fontSize:"11px", color:"#555" }}>⬛ {ownerName||"You"} {ownerPct.toFixed(1)}%</span>
+              <span style={{ fontSize:"11px", color:"#bbb" }}>⬜ {investorName||"Investor"} {soldPct.toFixed(1)}%</span>
+            </div>
+          </div>
+
+          <p style={{ fontSize:"12px", color:"#555", margin:0, lineHeight:"1.8", fontStyle:"italic" }}>
+            ⚡ Every 1% of equity in a {F3(bizVal)} business = {F3(bizVal * 0.01)}.
+            {soldPct >= 51 ? " ⚠️ Warning: you've sold majority control. The investor owns more than you." :
+             soldPct >= 25 ? " ⚠️ You've given up significant influence. Protect your voting rights." :
+             " You still hold majority control. Strong founder position."}
+          </p>
+        </div>
+
+        {/* Multiple investors table */}
+        <Card title="IF YOU HAD SOLD DIFFERENT AMOUNTS">
+          <div style={{ fontSize:"9px", color:"#333", letterSpacing:"3px", marginBottom:"14px" }}>
+            EQUITY % → INVESTOR PAYOUT AT {useVal.toUpperCase()} VALUATION
+          </div>
+          {[5,10,15,20,25,30,40,51].map((pct,i,arr) => {
+            const inv = bizVal * (pct/100), own = bizVal * (1-pct/100);
+            const me  = Math.round(soldPct) === pct;
+            return (
+              <div key={pct} style={{
+                display:"flex", justifyContent:"space-between", alignItems:"center",
+                padding:"9px 0", borderBottom: i<arr.length-1 ? "1px solid #1a1a1a" : "none",
+                background: me ? "#0a0a0a" : "transparent",
+              }}>
+                <span style={{ fontSize:"13px", color:me?"#fff":"#555", fontWeight:me?"700":"400" }}>
+                  {pct}% sold{me?" ← you":""}
+                </span>
+                <div style={{ textAlign:"right" }}>
+                  <div style={{ fontSize:"13px", color:pct>=51?"#888":"#aaa" }}>Investor: {F3(inv)}</div>
+                  <div style={{ fontSize:"11px", color:"#444" }}>You keep: {F3(own)}</div>
+                </div>
+              </div>
+            );
+          })}
+        </Card>
+
+      </>)}
+    </>
+  );
+}
+
+// ── History Section Component ──────────────────────────────────────────────
+// ── History Drawer Component ───────────────────────────────────────────────
+function HistoryDrawer({ onClose, snapshot, F3, sec1, sec2, sec3 }) {
+  const STORAGE_KEY = "octimus_history_v1";
+  const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+  const now = new Date();
+
+  const [history,    setHistory]    = useState(() => {
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); } catch { return []; }
+  });
+  const [view,       setView]       = useState("overview"); // overview | daily | weekly | monthly | yearly | custom | all
+  const [label,      setLabel]      = useState("");
+  const [saved,      setSaved]      = useState(false);
+  const [delId,      setDelId]      = useState(null);
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo,   setCustomTo]   = useState("");
+
+  const defaultLabel = MONTHS[now.getMonth()] + " " + now.getFullYear();
+  const hasData = sec1 || sec2;
+
+  // ── Derive values from snapshot for different periods ──────────────────
+  const periods = snapshot.orders > 0 || snapshot.s_mp > 0 ? {
+    daily:   { orders: snapshot.orders, profit: snapshot.tot_mp > 0 ? snapshot.tot_mp/26 : snapshot.c_mp/26,   revenue: snapshot.tot_mr > 0 ? snapshot.tot_mr/26  : snapshot.c_mr/26   },
+    weekly:  { orders: snapshot.orders*7, profit: snapshot.tot_mp > 0 ? snapshot.tot_mp*7/26 : snapshot.c_mp*7/26, revenue: snapshot.tot_mr > 0 ? snapshot.tot_mr*7/26 : snapshot.c_mr*7/26 },
+    monthly: { orders: snapshot.orders*26, profit: snapshot.tot_mp > 0 ? snapshot.tot_mp : snapshot.c_mp,   revenue: snapshot.tot_mr > 0 ? snapshot.tot_mr  : snapshot.c_mr   },
+    yearly:  { orders: snapshot.orders*312, profit: snapshot.tot_ap > 0 ? snapshot.tot_ap : snapshot.c_ap,  revenue: 0 },
+  } : null;
+
+  function saveSnapshot() {
+    if (!hasData) return;
+    const entry = {
+      id:       Date.now(),
+      label:    label.trim() || defaultLabel,
+      date:     now.toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" }),
+      dateISO:  now.toISOString().split("T")[0],
+      ...snapshot,
+    };
+    const updated = [entry, ...history].slice(0, 60);
+    setHistory(updated);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    setLabel(""); setSaved(true);
+    setTimeout(() => setSaved(false), 2500);
+  }
+
+  function deleteEntry(id) {
+    const updated = history.filter(h => h.id !== id);
+    setHistory(updated); localStorage.setItem(STORAGE_KEY, JSON.stringify(updated)); setDelId(null);
+  }
+  function clearAll() {
+    setHistory([]); localStorage.removeItem(STORAGE_KEY); setDelId(null);
+  }
+
+  // Filter history for custom range
+  const customFiltered = (customFrom && customTo)
+    ? history.filter(h => h.dateISO >= customFrom && h.dateISO <= customTo)
+    : history;
+
+  // Change badge
+  function ChangeBadge({ curr, prev }) {
+    if (!prev) return null;
+    const pct = ((curr - prev) / Math.abs(prev)) * 100;
+    const up  = pct >= 0;
+    return <span style={{ fontSize:"11px", color: up?"#5aaa5a":"#aa5a5a", background: up?"#0a1a0a":"#1a0a0a", border:"1px solid "+(up?"#1a3a1a":"#3a1a1a"), borderRadius:"5px", padding:"2px 7px", marginLeft:"6px" }}>{up?"▲":"▼"}{Math.abs(pct).toFixed(1)}%</span>;
+  }
+
+  // Period display card
+  function PeriodCard({ label, data, prev }) {
+    if (!data) return null;
+    return (
+      <div style={{ background:"#0d0d0d", border:"1px solid #1f1f1f", borderRadius:"14px", padding:"18px", marginBottom:"12px" }}>
+        <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", marginBottom:"14px" }}>{label}</div>
+        {[
+          { l:"Orders",  v: data.orders.toLocaleString(),  raw: data.orders,  p: prev?.orders },
+          { l:"Revenue", v: F3(data.revenue), raw: data.revenue, p: prev?.revenue },
+          { l:"Profit",  v: F3(data.profit),  raw: data.profit,  p: prev?.profit },
+        ].map((r,i) => (
+          <div key={i} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"8px 0", borderBottom: i<2?"1px solid #111":"none" }}>
+            <span style={{ fontSize:"12px", color:"#666" }}>{r.l}</span>
+            <span style={{ fontSize:"14px", color:"#fff", fontWeight:"600" }}>
+              {r.v}
+              {r.p !== undefined && <ChangeBadge curr={r.raw} prev={r.p} />}
+            </span>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  // History entry row
+  function HistoryRow({ h, next, i }) {
+    const mp = h.tot_mp || h.c_mp || 0;
+    const prevMp = next ? (next.tot_mp || next.c_mp || 0) : null;
+    return (
+      <div style={{ padding:"14px 0", borderBottom:"1px solid #111" }}>
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:"10px" }}>
+          <div>
+            <div style={{ fontSize:"14px", fontWeight:"600", color:"#fff" }}>{h.label}</div>
+            <div style={{ fontSize:"11px", color:"#444", marginTop:"2px" }}>{h.date}</div>
+          </div>
+          <div style={{ display:"flex", gap:"6px", alignItems:"center" }}>
+            {prevMp !== null && <ChangeBadge curr={mp} prev={prevMp} />}
+            {delId === h.id ? (
+              <div style={{ display:"flex", gap:"4px" }}>
+                <button onClick={() => deleteEntry(h.id)} style={{ background:"#1a0a0a", border:"1px solid #5a1a1a", color:"#ff5555", fontSize:"11px", padding:"4px 9px", borderRadius:"6px", cursor:"pointer", fontFamily:"inherit" }}>Del</button>
+                <button onClick={() => setDelId(null)} style={{ background:"#111", border:"1px solid #222", color:"#666", fontSize:"11px", padding:"4px 9px", borderRadius:"6px", cursor:"pointer", fontFamily:"inherit" }}>No</button>
+              </div>
+            ) : (
+              <button onClick={() => setDelId(h.id)} style={{ background:"transparent", border:"1px solid #1a1a1a", color:"#333", fontSize:"11px", padding:"3px 8px", borderRadius:"6px", cursor:"pointer", fontFamily:"inherit" }}>✕</button>
+            )}
+          </div>
+        </div>
+        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr 1fr", gap:"6px" }}>
+          {[
+            { l:"Orders/day",  v: h.orders > 0 ? h.orders.toLocaleString() : "—" },
+            { l:"Subs",        v: h.totalSubs > 0 ? h.totalSubs.toLocaleString() : "—" },
+            { l:"Mo. Profit",  v: mp ? F3(mp) : "—" },
+            { l:"Annual",      v: (h.tot_ap||h.c_ap||0) ? F3(h.tot_ap||h.c_ap||0) : "—" },
+          ].map((b,j) => (
+            <div key={j} style={{ background:"#0a0a0a", border:"1px solid #1a1a1a", borderRadius:"8px", padding:"8px" }}>
+              <div style={{ fontSize:"9px", color:"#444", letterSpacing:"1px", marginBottom:"3px" }}>{b.l}</div>
+              <div style={{ fontSize:"12px", fontWeight:"600", color: i===0?"#fff":"#888" }}>{b.v}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  const TABS = [
+    { id:"overview", label:"Overview" },
+    { id:"daily",    label:"Daily"    },
+    { id:"weekly",   label:"Weekly"   },
+    { id:"monthly",  label:"Monthly"  },
+    { id:"yearly",   label:"Yearly"   },
+    { id:"all",      label:"All"      },
+    { id:"custom",   label:"Custom"   },
+  ];
+
+  const last = history[0];
+  const lastPeriods = last ? {
+    daily:   { orders: last.orders, profit: (last.tot_mp||last.c_mp||0)/26, revenue: (last.tot_mr||last.c_mr||0)/26 },
+    weekly:  { orders: last.orders*7, profit: (last.tot_mp||last.c_mp||0)*7/26, revenue: (last.tot_mr||last.c_mr||0)*7/26 },
+    monthly: { orders: last.orders*26, profit: last.tot_mp||last.c_mp||0, revenue: last.tot_mr||last.c_mr||0 },
+    yearly:  { orders: last.orders*312, profit: last.tot_ap||last.c_ap||0, revenue: 0 },
+  } : null;
+
+  const displayHistory = view === "custom" ? customFiltered : history;
+
+  return (
+    <div style={{
+      position:"fixed", inset:0, zIndex:500,
+      background:"rgba(0,0,0,0.96)",
+      display:"flex", flexDirection:"column",
+      fontFamily:"'Georgia', serif",
+    }}>
+      {/* Drawer header */}
+      <div style={{ borderBottom:"1px solid #1a1a1a", padding:"18px 20px", display:"flex", justifyContent:"space-between", alignItems:"center", flexShrink:0 }}>
+        <div>
+          <div style={{ fontSize:"9px", letterSpacing:"5px", color:"#444", marginBottom:"4px" }}>OCTIMUS.AI</div>
+          <div style={{ fontSize:"20px", fontWeight:"300", letterSpacing:"2px" }}>Revenue History</div>
+        </div>
+        <button onClick={onClose} style={{ background:"#111", border:"1px solid #2a2a2a", color:"#fff", width:"38px", height:"38px", borderRadius:"50%", cursor:"pointer", fontSize:"16px", fontFamily:"inherit", display:"flex", alignItems:"center", justifyContent:"center" }}>✕</button>
+      </div>
+
+      {/* Tab bar */}
+      <div style={{ borderBottom:"1px solid #1a1a1a", padding:"0 16px", display:"flex", gap:"4px", overflowX:"auto", flexShrink:0 }}>
+        {TABS.map(t => (
+          <button key={t.id} onClick={() => setView(t.id)} style={{
+            background:"transparent", border:"none",
+            borderBottom: view===t.id ? "2px solid #fff" : "2px solid transparent",
+            color: view===t.id ? "#fff" : "#444",
+            padding:"12px 10px", fontSize:"12px", cursor:"pointer",
+            fontFamily:"inherit", letterSpacing:"1px", whiteSpace:"nowrap",
+            transition:"color 0.15s",
+          }}>{t.label}</button>
+        ))}
+      </div>
+
+      {/* Scrollable body */}
+      <div style={{ flex:1, overflowY:"auto", padding:"16px" }}>
+
+        {/* ── OVERVIEW ── */}
+        {view === "overview" && (<>
+          {/* Save snapshot */}
+          <div style={{ background:"#0d0d0d", border:"1px solid #1f1f1f", borderRadius:"14px", padding:"18px", marginBottom:"14px" }}>
+            <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", marginBottom:"14px" }}>SAVE SNAPSHOT</div>
+            {!hasData ? (
+              <div style={{ color:"#333", fontSize:"13px", textAlign:"center", padding:"8px 0" }}>Enter data in main calculator first</div>
+            ) : (<>
+              <input type="text" value={label} placeholder={defaultLabel} onChange={e => setLabel(e.target.value)}
+                style={{ width:"100%", background:"#111", border: label?"1px solid #fff":"1px solid #2a2a2a", borderRadius:"10px", padding:"11px 14px", color:"#fff", fontSize:"14px", fontFamily:"inherit", outline:"none", marginBottom:"10px" }} />
+              <button onClick={saveSnapshot} style={{
+                width:"100%", padding:"13px", borderRadius:"10px", cursor:"pointer",
+                background: saved?"#0a2a0a":"#fff", border:"1px solid "+(saved?"#1a4a1a":"#fff"),
+                color: saved?"#5aaa5a":"#000", fontSize:"13px", fontWeight:"700", fontFamily:"inherit", letterSpacing:"2px",
+              }}>{saved ? "✓ SAVED" : "SAVE THIS SNAPSHOT"}</button>
+            </>)}
+          </div>
+
+          {/* Current vs last snapshot comparison */}
+          {last && hasData && (<>
+            <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", margin:"18px 0 12px" }}>CURRENT VS {last.label.toUpperCase()}</div>
+            {[
+              { l:"Daily Orders",      curr: snapshot.orders,     prev: last.orders,               fmt: v=>v.toLocaleString() },
+              { l:"Subscribers",       curr: snapshot.totalSubs,  prev: last.totalSubs,            fmt: v=>v.toLocaleString() },
+              { l:"Monthly Profit",    curr: snapshot.tot_mp||snapshot.c_mp||0, prev: last.tot_mp||last.c_mp||0, fmt: F3 },
+              { l:"Annual Profit",     curr: snapshot.tot_ap||snapshot.c_ap||0, prev: last.tot_ap||last.c_ap||0, fmt: F3 },
+            ].map((r,i) => (
+              <div key={i} style={{ background:"#0d0d0d", border:"1px solid #1a1a1a", borderRadius:"12px", padding:"14px", marginBottom:"8px" }}>
+                <div style={{ fontSize:"10px", color:"#444", letterSpacing:"2px", marginBottom:"8px" }}>{r.l}</div>
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+                  <div>
+                    <div style={{ fontSize:"10px", color:"#333", marginBottom:"2px" }}>BEFORE ({last.label})</div>
+                    <div style={{ fontSize:"14px", color:"#555" }}>{r.fmt(r.prev||0)}</div>
+                  </div>
+                  <div style={{ color:"#222", fontSize:"20px" }}>→</div>
+                  <div style={{ textAlign:"right" }}>
+                    <div style={{ fontSize:"10px", color:"#555", marginBottom:"2px" }}>NOW</div>
+                    <div style={{ fontSize:"14px", color:"#fff", fontWeight:"600" }}>
+                      {r.fmt(r.curr)}<ChangeBadge curr={r.curr} prev={r.prev||0} />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </>)}
+
+          {!last && <div style={{ textAlign:"center", color:"#2a2a2a", fontSize:"12px", letterSpacing:"2px", padding:"24px 0" }}>NO SNAPSHOTS YET — SAVE YOUR FIRST ONE ABOVE</div>}
+        </>)}
+
+        {/* ── DAILY ── */}
+        {view === "daily" && (<>
+          <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", margin:"4px 0 14px" }}>DAILY FIGURES — BASED ON CURRENT DATA</div>
+          {periods ? (
+            <PeriodCard label="TODAY'S NUMBERS" data={periods.daily} prev={lastPeriods?.daily} />
+          ) : (
+            <div style={{ color:"#333", textAlign:"center", padding:"40px 0", fontSize:"13px" }}>Enter daily orders first</div>
+          )}
+          {history.length > 0 && (<>
+            <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", margin:"18px 0 12px" }}>DAILY FROM PAST SNAPSHOTS</div>
+            {history.map((h,i) => {
+              const dp = (h.tot_mp||h.c_mp||0)/26, dr = (h.tot_mr||h.c_mr||0)/26;
+              return (
+                <div key={h.id} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"10px 0", borderBottom:"1px solid #111" }}>
+                  <div>
+                    <div style={{ fontSize:"13px", color:"#fff" }}>{h.label}</div>
+                    <div style={{ fontSize:"11px", color:"#444" }}>{h.date}</div>
+                  </div>
+                  <div style={{ textAlign:"right" }}>
+                    <div style={{ fontSize:"14px", color:"#fff", fontWeight:"600" }}>{F3(dp)}/day</div>
+                    <div style={{ fontSize:"11px", color:"#555" }}>{h.orders||0} orders</div>
+                  </div>
+                </div>
+              );
+            })}
+          </>)}
+        </>)}
+
+        {/* ── WEEKLY ── */}
+        {view === "weekly" && (<>
+          <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", margin:"4px 0 14px" }}>WEEKLY FIGURES</div>
+          {periods ? (
+            <PeriodCard label="THIS WEEK" data={periods.weekly} prev={lastPeriods?.weekly} />
+          ) : (
+            <div style={{ color:"#333", textAlign:"center", padding:"40px 0", fontSize:"13px" }}>Enter data first</div>
+          )}
+          {history.length > 0 && (<>
+            <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", margin:"18px 0 12px" }}>WEEKLY FROM PAST SNAPSHOTS</div>
+            {history.map((h,i) => {
+              const wp = (h.tot_mp||h.c_mp||0)*7/26;
+              return (
+                <div key={h.id} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"10px 0", borderBottom:"1px solid #111" }}>
+                  <div>
+                    <div style={{ fontSize:"13px", color:"#fff" }}>{h.label}</div>
+                    <div style={{ fontSize:"11px", color:"#444" }}>{h.date}</div>
+                  </div>
+                  <div style={{ textAlign:"right" }}>
+                    <div style={{ fontSize:"14px", color:"#fff", fontWeight:"600" }}>{F3(wp)}/week</div>
+                    <div style={{ fontSize:"11px", color:"#555" }}>{((h.orders||0)*7).toLocaleString()} orders</div>
+                  </div>
+                </div>
+              );
+            })}
+          </>)}
+        </>)}
+
+        {/* ── MONTHLY ── */}
+        {view === "monthly" && (<>
+          <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", margin:"4px 0 14px" }}>MONTHLY FIGURES</div>
+          {periods ? (
+            <PeriodCard label="THIS MONTH (26 WORKING DAYS)" data={periods.monthly} prev={lastPeriods?.monthly} />
+          ) : (
+            <div style={{ color:"#333", textAlign:"center", padding:"40px 0", fontSize:"13px" }}>Enter data first</div>
+          )}
+          {history.length > 0 && (<>
+            <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", margin:"18px 0 12px" }}>MONTHLY HISTORY</div>
+            {history.map((h,i) => {
+              const mp = h.tot_mp||h.c_mp||0, prevH = history[i+1];
+              return (
+                <div key={h.id} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"10px 0", borderBottom:"1px solid #111" }}>
+                  <div>
+                    <div style={{ fontSize:"13px", color: i===0?"#fff":"#888" }}>{h.label}</div>
+                    <div style={{ fontSize:"11px", color:"#444" }}>{h.date}</div>
+                  </div>
+                  <div style={{ textAlign:"right" }}>
+                    <div style={{ fontSize:"14px", color: i===0?"#fff":"#888", fontWeight:"600" }}>
+                      {F3(mp)}
+                      {prevH && <ChangeBadge curr={mp} prev={prevH.tot_mp||prevH.c_mp||0} />}
+                    </div>
+                    <div style={{ fontSize:"11px", color:"#555" }}>{(h.totalSubs||0)} subs · {(h.orders||0)*26} orders</div>
+                  </div>
+                </div>
+              );
+            })}
+          </>)}
+        </>)}
+
+        {/* ── YEARLY ── */}
+        {view === "yearly" && (<>
+          <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", margin:"4px 0 14px" }}>ANNUAL FIGURES</div>
+          {periods ? (
+            <PeriodCard label="THIS YEAR PROJECTION" data={periods.yearly} prev={lastPeriods?.yearly} />
+          ) : (
+            <div style={{ color:"#333", textAlign:"center", padding:"40px 0", fontSize:"13px" }}>Enter data first</div>
+          )}
+          {history.length > 0 && (<>
+            <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", margin:"18px 0 12px" }}>ANNUAL FROM PAST SNAPSHOTS</div>
+            {history.map((h,i) => {
+              const ap = h.tot_ap||h.c_ap||0, prevH = history[i+1];
+              return (
+                <div key={h.id} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"10px 0", borderBottom:"1px solid #111" }}>
+                  <div>
+                    <div style={{ fontSize:"13px", color: i===0?"#fff":"#888" }}>{h.label}</div>
+                    <div style={{ fontSize:"11px", color:"#444" }}>{h.date}</div>
+                  </div>
+                  <div style={{ textAlign:"right" }}>
+                    <div style={{ fontSize:"14px", color: i===0?"#fff":"#888", fontWeight:"600" }}>
+                      {F3(ap)}
+                      {prevH && <ChangeBadge curr={ap} prev={prevH.tot_ap||prevH.c_ap||0} />}
+                    </div>
+                    <div style={{ fontSize:"11px", color:"#555" }}>annual profit</div>
+                  </div>
+                </div>
+              );
+            })}
+          </>)}
+        </>)}
+
+        {/* ── ALL HISTORY ── */}
+        {view === "all" && (<>
+          <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", margin:"4px 0 14px" }}>
+            ALL SNAPSHOTS — {history.length} SAVED
+          </div>
+          {history.length === 0 ? (
+            <div style={{ color:"#2a2a2a", textAlign:"center", padding:"40px 0", fontSize:"12px", letterSpacing:"2px" }}>NO HISTORY YET</div>
+          ) : (
+            history.map((h,i) => (
+              <HistoryRow key={h.id} h={h} next={history[i+1]} i={i} />
+            ))
+          )}
+          {history.length > 0 && (
+            <div style={{ textAlign:"center", marginTop:"20px" }}>
+              {delId === "all" ? (
+                <div style={{ display:"flex", gap:"8px", justifyContent:"center" }}>
+                  <button onClick={clearAll} style={{ background:"#1a0a0a", border:"1px solid #5a1a1a", color:"#ff5555", fontSize:"12px", padding:"9px 18px", borderRadius:"8px", cursor:"pointer", fontFamily:"inherit" }}>Yes, clear all</button>
+                  <button onClick={()=>setDelId(null)} style={{ background:"#111", border:"1px solid #222", color:"#666", fontSize:"12px", padding:"9px 18px", borderRadius:"8px", cursor:"pointer", fontFamily:"inherit" }}>Cancel</button>
+                </div>
+              ) : (
+                <button onClick={()=>setDelId("all")} style={{ background:"transparent", border:"1px solid #1a1a1a", color:"#333", fontSize:"11px", padding:"8px 18px", borderRadius:"8px", cursor:"pointer", fontFamily:"inherit", letterSpacing:"1px" }}>
+                  CLEAR ALL HISTORY
+                </button>
+              )}
+            </div>
+          )}
+        </>)}
+
+        {/* ── CUSTOM RANGE ── */}
+        {view === "custom" && (<>
+          <div style={{ fontSize:"9px", color:"#444", letterSpacing:"4px", margin:"4px 0 14px" }}>CUSTOM DATE RANGE</div>
+          <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"10px", marginBottom:"14px" }}>
+            {[
+              { label:"FROM", val:customFrom, set:setCustomFrom },
+              { label:"TO",   val:customTo,   set:setCustomTo   },
+            ].map((f,i) => (
+              <div key={i}>
+                <div style={{ fontSize:"10px", color:"#444", letterSpacing:"2px", marginBottom:"6px" }}>{f.label}</div>
+                <input type="date" value={f.val} onChange={e=>f.set(e.target.value)} style={{
+                  width:"100%", background:"#111", border: f.val?"1px solid #fff":"1px solid #2a2a2a",
+                  borderRadius:"10px", padding:"11px 12px", color:"#fff",
+                  fontSize:"13px", fontFamily:"inherit", outline:"none",
+                  colorScheme:"dark",
+                }} />
+              </div>
+            ))}
+          </div>
+          {customFrom && customTo && (
+            <div style={{ fontSize:"11px", color:"#555", marginBottom:"14px" }}>
+              {customFiltered.length} snapshot{customFiltered.length!==1?"s":""} found in range
+            </div>
+          )}
+          {customFiltered.length > 0 ? (
+            customFiltered.map((h,i) => <HistoryRow key={h.id} h={h} next={customFiltered[i+1]} i={i} />)
+          ) : (
+            <div style={{ color:"#2a2a2a", textAlign:"center", padding:"40px 0", fontSize:"12px", letterSpacing:"2px" }}>
+              {customFrom && customTo ? "NO SNAPSHOTS IN THIS RANGE" : "SELECT A DATE RANGE ABOVE"}
+            </div>
+          )}
+        </>)}
+
+      </div>
+    </div>
+  );
+}
+
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
